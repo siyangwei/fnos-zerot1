@@ -1,6 +1,6 @@
 # 构建产物
-/work
-/output
+/work/
+/output/
 
 # 本地下载缓存与临时目录（不参与构建，也不入库）
 /download/
