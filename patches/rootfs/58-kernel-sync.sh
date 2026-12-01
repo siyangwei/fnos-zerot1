@@ -92,6 +92,11 @@ rm -f "$ROOTFS"/usr/lib/modules/*/updates/zerot1/rk806_rstfix.ko
 rm -f "$ROOTFS"/lib/modules/*/updates/zerot1/rk806_rstfix.ko
 rm -rf "$ROOTFS/usr/local/lib/zt1/rk806-rstfix"
 
+# ---- 1d. 清理历史 fast-reboot 钩子（重启慢已由 DTS mmu600_pcie/mmu600_php disabled 根治）----
+# 2026-12-02：SMMU shutdown 挂死修复后正常 PSCI/PMIC 复位仅 ~32s，不再需要 CRU 直接复位钩子；
+# 该钩子若残留会绕过 PSCI 复位路径、干扰重启问题定位（用户实测 105s 部分来自该钩子存在时的误导）。
+rm -f "$ROOTFS/usr/lib/systemd/system-shutdown/zt1-fast-reboot.sh"
+
 # ---- 2. 同步脚本 ----
 install -d -m 0755 "$ROOTFS/usr/local/sbin" "$ROOTFS/etc/zerot1" "$ROOTFS/var/lib/zt1-kernel-sync"
 cat > "$ROOTFS/usr/local/sbin/zt1-kernel-sync" <<'EOS'
