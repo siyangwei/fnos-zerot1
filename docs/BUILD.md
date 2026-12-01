@@ -17,7 +17,7 @@ sudo upgrade_tool_2.45 uf output/fnos-aiot3588a-v1.1-update-YYYYMMDD.img
 | loader | 仓库 `assets/MiniLoaderAll.bin` | ✅ | RK3588 DDR 初始化 + 一级 loader |
 | u-boot | 仓库 `assets/uboot.img`（定制，见 `docs/UBOOT.md`） | ✅ | 修 CPLL=1500MHz、补 FS_EXT4、直连引导 |
 | 内核 `Image` | ophub/fnnas release `kernel_fnnas` 的 `6.18.18-rockchip.tar.gz` → `vmlinuz-6.18.18-trim` | ❌ 构建时下载 | fnOS 官方内核（trimafs/zfs/rk_vcodec 私有驱动，不可替换） |
-| initramfs `uInitrd` | 同上 → `uInitrd-6.18.18-trim`，替换其中的 `analogix_dp.ko` | ❌ 构建时生成 | eDP 驱动在 initramfs 早期就要加载，只改 rootfs 不生效 |
+| initramfs `uInitrd` | 同上 → `uInitrd-6.18.18-trim`，替换其中的 `analogix_dp.ko`、`tcpm.ko`、`rockchipdrm.ko` | ❌ 构建时生成 | 这三个驱动在 initramfs 早期就要加载，只改 rootfs 不生效（2026-11-10 tcpm、2026-12-01 rockchipdrm 两次踩坑） |
 | 设备树 | `dts/mainline-6.18/*.dts` + mainline 6.18 头文件 | ✅ dts / ❌ 头文件下载 | 全部板级硬件描述（eDP/HDMI/WiFi/BT/MPP/音频/网口/USB） |
 | rootfs | ophub/fnnas 底稿镜像 `fnnas_rockchip_1253`（nanopc-t6，k6.18.18）→ GPT 第 2 分区 | ❌ 构建时下载 | Debian 12 + fnOS 服务；只取 rootfs，内核/引导全部换掉 |
 | rootfs 修改 | `patches/rootfs/NN-*.sh`（按文件名顺序执行） | ✅ | 全套板级适配与出厂态整理 |
@@ -55,9 +55,11 @@ sudo ./scripts/patch-rootfs.sh work/rootfs --only 57,70   # 只重跑指定补�
 
 1. 下载 `kernel_fnnas/6.18.18-rockchip.tar.gz`（约 105MB），解出 `boot-rockchip-6.18.18-trim.tar.gz`；
 2. `vmlinuz-6.18.18-trim` → `work/boot-fnos/Image`；
-3. `uInitrd-6.18.18-trim` 用 `scripts/uinitrd-tool.py repack` 把
-   `usr/lib/modules/6.18.18-trim/kernel/drivers/gpu/drm/bridge/analogix/analogix_dp.ko`
-   换成 `assets/modules/6.18.18-trim/analogix_dp.ko`（我们修过 eDP 的版本）；
+3. `uInitrd-6.18.18-trim` 用 `scripts/uinitrd-tool.py repack` 替换其中三个模块：
+   - `.../gpu/drm/bridge/analogix/analogix_dp.ko` ← `assets/modules/6.18.18-trim/analogix_dp.ko`（eDP 修复）
+   - `.../usb/typec/tcpm/tcpm.ko` ← `assets/modules/6.18.18-trim/tcpm.ko`（defer 修复）
+   - `.../gpu/drm/rockchip/rockchipdrm.ko` ← `assets/modules/6.18.18-trim/rockchipdrm.ko`（VOP2 硬件光标）
+   为什么三个都要换：initramfs 阶段（~2.3s）会先加载原厂副本，只改 rootfs 会被"抢先"（踩坑记录见 `kernel-modules/tcpm-defer-fix/README.md` 与 `kernel-modules/rockchipdrm/README.md`）；
 4. 同时留档 `config` / `System.map`。
 
 `uInitrd` 是 legacy uImage（64 字节头，`comp=0`）+ **zstd** 压缩的 cpio；

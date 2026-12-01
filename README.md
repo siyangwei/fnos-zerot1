@@ -71,7 +71,7 @@ sudo ./scripts/build-all.sh         # 默认上游 U-Boot；UBOOT_MODE=vendor �
 - HDMI 2K240 等高刷需 FRL，未启用；4K60 及以下正常。
 - adb 传输约 18MB/s（受厂商 adbd 4.2.2 协议限制，链路本身 5Gbps）。
 - 5G 热点在 DFS 信道时依赖 `WIFI_COUNTRY="US"`（默认）；改 `CN` 会搜不到，最省事是把路由器 5G 固定到 36-48 / 149-165。
-- **X11 下快速甩动鼠标时视频画面会短暂冻结**（mpv/Chrome 均出现，光标流畅、声音正常；根因是 Xorg `drmModeDirtyFB` 原子提交同步等 vblank，与解码/GPU 驱动无关），暂未解决。
+- ~~X11 下快速甩动鼠标时视频画面会短暂冻结~~ **已修复（2026-12-01）**：VOP2 硬件光标平面（`rockchip,cursor-wins`）+ REG_DONE 锁存 + `mode_config.cursor_width/height=64`，见 `kernel-modules/rockchipdrm/` 与 `patches/kernel/6.18.18/0002-rockchipdrm-vop2-hw-cursor-plane.patch`；同时 SMMU shutdown 挂死修复使重启从 ~105s 降到 ~32s。
 
 ## 文档
 

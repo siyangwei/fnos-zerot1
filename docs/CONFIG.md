@@ -87,3 +87,21 @@ initramfs 阶段就抢先加载，rootfs 里 `updates/zt1/tcpm.ko` 永远不会�
 
 > 旧方案（`zt1-usb-role` 覆盖 dtb 切角色、`zt1-otg-autoswitch` 用户态守护）已归档到
 > `archive/rootfs/`，不再安装。
+
+## 显示：VOP2 硬件光标（2026-12-01）
+
+X11 下快速甩动鼠标导致视频画面冻结的根因是 VOP2 无 cursor plane、Xorg 走软件光标整屏 dirtyfb。
+修复见 `kernel-modules/rockchipdrm/` 与 `patches/kernel/6.18.18/0002-rockchipdrm-vop2-hw-cursor-plane.patch`：
+
+- dts `&vop { rockchip,cursor-wins = <8 9>; }`（Esmart2/Esmart3 注册为 cursor plane）
+- `rockchip_vop2_reg.c` 层选择 REG_DONE 显式锁存（`LAYERSEL_REGDONE_SEL`）——不加则光标不显示
+- `mode_config.cursor_width/height = 64`（Xorg 才会启用硬件光标）
+- initramfs 替换：`prepare-boot.sh` 把 uInitrd 内 rockchipdrm.ko 换成我们的版本
+
+验证：`dmesg | grep "ZT1 vop2"` → `cursor plane 64x64 (wins 0,1)`；`busybox devmem 0xfdd90604` = `0x71543260`（非恒等映射）。
+
+## 重启 ~32s：SMMU shutdown 修复（2026-12-01）
+
+`arm_smmu_device_shutdown()` 对 `mmu600_pcie@fc900000` / `mmu600_php@fcb00000` 轮询 CR0ACK 会挂死
+（本板 PCIe 全关、无消费者），导致重启 90-120s。dts 关掉两个节点后正常 PSCI 复位 **~32s**。
+原 CRU 直接复位钩子（fast-reboot）已归档 `archive/rootfs/56-fast-reboot.sh.disabled`，不再需要。
