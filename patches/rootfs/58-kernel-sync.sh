@@ -71,6 +71,21 @@ if [ -d "$REPO/kernel-modules/panthor" ]; then
     fi
 fi
 
+# ---- 1b4. rockchipdrm VOP2 硬件光标（见 kernel-modules/rockchipdrm/README.md）----
+# 与 tcpm 同一个坑：initramfs 里打包了原厂 rockchipdrm.ko 会抢先生效，镜像内必须
+# 覆盖 rootfs kernel 路径 + updates/zerot1，并由 scripts/prepare-boot.sh 替换 uInitrd 里的副本。
+if [ -d "$REPO/kernel-modules/rockchipdrm" ]; then
+    install -d -m 0755 "$ROOTFS/usr/local/lib/zt1/rockchipdrm"
+    install -m 0644 "$REPO"/kernel-modules/rockchipdrm/*.c "$REPO"/kernel-modules/rockchipdrm/*.h \
+                    "$REPO/kernel-modules/rockchipdrm/Makefile" "$ROOTFS/usr/local/lib/zt1/rockchipdrm/" 2>/dev/null || true
+    if [ -f "$REPO/assets/modules/$KVER/rockchipdrm.ko" ] && [ -d "$ROOTFS/lib/modules/$KVER" ]; then
+        rd_kdir="$ROOTFS/lib/modules/$KVER/kernel/drivers/gpu/drm/rockchip"
+        install -d -m 0755 "$rd_kdir" "$ROOTFS/lib/modules/$KVER/updates/zerot1"
+        install -m 0644 "$REPO/assets/modules/$KVER/rockchipdrm.ko" "$rd_kdir/rockchipdrm.ko"
+        install -m 0644 "$REPO/assets/modules/$KVER/rockchipdrm.ko" "$ROOTFS/lib/modules/$KVER/updates/zerot1/rockchipdrm.ko"
+    fi
+fi
+
 # ---- 1c. 清理历史 rk806_rstfix 残留（RK806 复位模式已由 DTB rockchip,reset-mode=1 接管）----
 rm -f "$ROOTFS/etc/modules-load.d/zt1-rk806-rstfix.conf"
 rm -f "$ROOTFS"/usr/lib/modules/*/updates/zerot1/rk806_rstfix.ko
@@ -152,9 +167,9 @@ build_bcmdhd() {
 # 只看「uInitrd 文件存在」会误判就绪 ⇒ 新内核 eDP 只有背光。这里用 marker 记录生成时的
 # 「补丁模块 md5 + uInitrd md5」，两者一致才算就绪。
 uintrd_ready() {
-    local mk="$BOOT/.zt1-uinitrd-$NEW.md5" mm mu tt
+    local mk="$BOOT/.zt1-uinitrd-$NEW.md5" mm mu tt rr
     [ -f "$mk" ] || return 1
-    read -r mm mu tt < "$mk" || true
+    read -r mm mu tt rr < "$mk" || true
     # 2026-11-09 教训2：marker 末尾若无换行，bash 的 read 在 EOF 未遇换行会返回 1，
     # 曾导致每次开机都误判 initrd 未就绪 → 无限重启循环。这里按内容非空判断。
     [ -n "$mm" ] && [ -n "$mu" ] || return 1
@@ -164,6 +179,11 @@ uintrd_ready() {
     # 缺少 tt 时跳过以保持向后兼容（升级后首次同步会重写成三位）。
     if [ -n "$tt" ]; then
         [ "$tt" = "$(md5sum "$KDIR/kernel/drivers/usb/typec/tcpm/tcpm.ko" 2>/dev/null | cut -d' ' -f1)" ] || return 1
+    fi
+    # 第四位 = rockchipdrm VOP2 硬件光标模块 md5（2026-12-01 新增）。旧 marker 只有两位/三位，
+    # 缺少 rr 时跳过以保持向后兼容（升级后首次同步会重写成四位）。
+    if [ -n "$rr" ]; then
+        [ "$rr" = "$(md5sum "$KDIR/kernel/drivers/gpu/drm/rockchip/rockchipdrm.ko" 2>/dev/null | cut -d' ' -f1)" ] || return 1
     fi
 }
 build_uintrd() {
@@ -193,17 +213,20 @@ build_uintrd() {
     local PAYLOAD
     PAYLOAD="$(od -An -tx1 -N4 -j64 "$BOOT/uInitrd-$NEW" | tr -d ' \n')"
     [ "$PAYLOAD" = "$MAGIC" ] || die "uInitrd 头部载荷校验失败，不切换"
-    local MK="$BOOT/.zt1-uinitrd-$NEW.md5" MM UU TT
+    local MK="$BOOT/.zt1-uinitrd-$NEW.md5" MM UU TT RR
     MM="$(md5sum "$KDIR/$MODREL/analogix_dp.ko" 2>/dev/null | cut -d' ' -f1)"
     UU="$(md5sum "$BOOT/uInitrd-$NEW" 2>/dev/null | cut -d' ' -f1)"
     TT="$(md5sum "$KDIR/kernel/drivers/usb/typec/tcpm/tcpm.ko" 2>/dev/null | cut -d' ' -f1)"
+    RR="$(md5sum "$KDIR/kernel/drivers/gpu/drm/rockchip/rockchipdrm.ko" 2>/dev/null | cut -d' ' -f1)"
     [ -n "$MM" ] && [ -n "$UU" ] || die "marker 计算失败，不切换"
-    if [ -n "$TT" ]; then
+    if [ -n "$TT" ] && [ -n "$RR" ]; then
+        printf '%s %s %s %s\n' "$MM" "$UU" "$TT" "$RR" > "$MK"
+    elif [ -n "$TT" ]; then
         printf '%s %s %s\n' "$MM" "$UU" "$TT" > "$MK"
     else
         printf '%s %s\n' "$MM" "$UU" > "$MK"
     fi
-    log "已生成 uInitrd-$NEW（marker：补丁模块 md5 + uInitrd md5 + tcpm md5）"
+    log "已生成 uInitrd-$NEW（marker：补丁模块 md5 + uInitrd md5 + tcpm md5 + rockchipdrm md5）"
 }
 
 case "${1:-}" in
@@ -377,6 +400,27 @@ if [ -d "$PTHLIB" ]; then
     fi
     rm -rf "$bd"
 fi
+# ---- 1b4. 重编 rockchipdrm（VOP2 硬件光标；必须覆盖 kernel 路径原文件，
+#         因为 initramfs/rootfs 里原厂 rockchipdrm.ko 会抢先生效）----
+RDLIB="/usr/local/lib/zt1/rockchipdrm"
+if [ -d "$RDLIB" ]; then
+    bd="$(mktemp -d)"
+    cp -a "$RDLIB"/. "$bd"/
+    if make -C "$HB" M="$bd" ARCH=arm64 modules >"$bd/build.log" 2>&1 && [ -f "$bd/rockchipdrm.ko" ]; then
+        strip --strip-debug "$bd/rockchipdrm.ko" 2>/dev/null || true
+        rk="$KDIR/kernel/drivers/gpu/drm/rockchip"; mkdir -p "$rk"
+        [ -f "$rk/rockchipdrm.ko" ] && cp -f "$rk/rockchipdrm.ko" "$STATE/rockchipdrm.ko.$NEW.bak"
+        cp -f "$bd/rockchipdrm.ko" "$rk/rockchipdrm.ko"
+        mkdir -p "$KDIR/updates/zerot1"
+        cp -f "$bd/rockchipdrm.ko" "$KDIR/updates/zerot1/rockchipdrm.ko"
+        log "已安装 rockchipdrm 硬件光标模块到 $rk/rockchipdrm.ko"
+    else
+        log "警告: rockchipdrm.ko 编译失败（新内核 $NEW），VOP2 硬件光标失效（鼠标移动时视频会卡顿）"
+        tail -10 "$bd/build.log" >> "$LOG"
+    fi
+    rm -rf "$bd"
+fi
+
 depmod "$NEW" >/dev/null 2>&1 || log "警告: depmod $NEW 失败（不致命）"
 
 # ---- 1c. bcmdhd 推迟到二次重启后由「修复模式」补齐 ----

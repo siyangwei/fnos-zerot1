@@ -139,16 +139,19 @@ EOF
 # Web 管理页的操作）。
 ADP="$ROOTFS/lib/modules/$KVER/kernel/drivers/gpu/drm/bridge/analogix/analogix_dp.ko"
 TCPM="$ROOTFS/lib/modules/$KVER/kernel/drivers/usb/typec/tcpm/tcpm.ko"
+RDM="$ROOTFS/lib/modules/$KVER/kernel/drivers/gpu/drm/rockchip/rockchipdrm.ko"
 if [ -f "$ADP" ]; then
     MM="$(md5sum "$ADP" | cut -d' ' -f1)"
     UU="$(md5sum "$BOOT_SRC/uInitrd-$KVER" | cut -d' ' -f1)"
-    if [ -f "$TCPM" ] && [ "$(modinfo -F version "$TCPM" 2>/dev/null)" = "zt1-defer-fix" ]; then
+    if [ -f "$TCPM" ] && [ "$(modinfo -F version "$TCPM" 2>/dev/null)" = "zt1-defer-fix" ] \
+       && [ -f "$RDM" ] && strings "$RDM" | grep -q "ZT1 vop2"; then
         TT="$(md5sum "$TCPM" | cut -d' ' -f1)"
-        printf '%s %s %s\n' "$MM" "$UU" "$TT" > "$BOOT_SRC/.zt1-uinitrd-$KVER.md5"
-        log "预置 kernel-sync marker: .zt1-uinitrd-$KVER.md5（补丁模块 $MM / uInitrd $UU / tcpm $TT）"
+        RR="$(md5sum "$RDM" | cut -d' ' -f1)"
+        printf '%s %s %s %s\n' "$MM" "$UU" "$TT" "$RR" > "$BOOT_SRC/.zt1-uinitrd-$KVER.md5"
+        log "预置 kernel-sync marker: .zt1-uinitrd-$KVER.md5（补丁模块 $MM / uInitrd $UU / tcpm $TT / rockchipdrm $RR）"
     else
         printf '%s %s\n' "$MM" "$UU" > "$BOOT_SRC/.zt1-uinitrd-$KVER.md5"
-        warn "rootfs 里 tcpm.ko 不是 defer 修复版（$TCPM），marker 仅写两位（首次开机会补同步并重启一次）"
+        warn "rootfs 里 tcpm.ko 或 rockchipdrm.ko 不是补丁版，marker 仅写两位（首次开机会补同步并重启一次）"
     fi
 else
     warn "缺少 $ADP，无法预置 kernel-sync marker（首次开机会重编 initrd 并自动重启）"

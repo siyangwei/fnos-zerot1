@@ -549,9 +549,36 @@
 &vop {
 	/delete-property/ iommus;
 	status = "okay";
+
+	/*
+	 * VOP2 没有专用硬件光标窗口：把 Esmart2（phys_id 8）与 Esmart3
+	 * （phys_id 9）各让给前两个有 port 的活动 VP（本板 eDP=VP1、
+	 * HDMI=VP2）当 DRM cursor plane。鼠标移动时由 VOP 直接合成光标，
+	 * 避免每次指针移动都整屏重合成（dirtyfb）。
+	 * 仅在加载带 VOP2 硬件光标补丁的 rockchipdrm.ko 时生效；
+	 * 原厂 rockchipdrm.ko 会忽略该属性。
+	 */
+	rockchip,cursor-wins = <8 9>;
 };
 
 &vop_mmu {
+	status = "disabled";
+};
+
+/*
+ * SMMU shutdown 挂死修复（2026-12-01，来源：主线内核 handoff 文档）
+ * mmu600_pcie（fc900000）/ mmu600_php（fcb00000）在本板没有消费者、DTS 也没有
+ * clocks/power-domains；arm_smmu_device_shutdown() 写 CR0 后轮询 CR0ACK 会永远
+ * 等不到 → 关机/重启卡住 90-120s。本板 PCIe 全部未用（pcie2x1l0/l2、pcie30phy、
+ * pcie3x4 都 disabled），直接关掉这两个 SMMU 节点。
+ * 注意：若将来启用 M.2/PCIe 设备，应给 mmu600_pcie 补 clocks/power-domains，
+ * 而不是保持 disabled（否则 PCIe 设备的 IOMMU 映射会缺失）。
+ */
+&mmu600_pcie {
+	status = "disabled";
+};
+
+&mmu600_php {
 	status = "disabled";
 };
 

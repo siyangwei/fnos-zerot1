@@ -1,0 +1,273 @@
+--- 上游 6.18.18 → zeroT1（见 kernel-modules/rockchipdrm/README.md）
+--- rockchip_drm_vop2.c	2026-03-14 00:23:30.000000000 +0800
++++ /home/zero/work/fnos-zerot1/kernel-modules/rockchipdrm/rockchip_drm_vop2.c	2026-12-01 23:51:35.616800317 +0800
+@@ -1133,6 +1133,10 @@
+ 				     struct drm_atomic_state *state)
+ {
+ 	struct drm_plane_state *pstate = plane->state;
++
++	if (plane->type == DRM_PLANE_TYPE_CURSOR)
++		state->legacy_cursor_update = true;
++
+ 	struct drm_crtc *crtc = pstate->crtc;
+ 	struct vop2_win *win = to_vop2_win(plane);
+ 	struct vop2_video_port *vp = to_vop2_video_port(crtc);
+@@ -1399,6 +1403,17 @@
+ 		vop2_win_write(win, VOP2_WIN_CLUSTER_LB_MODE, lb_mode);
+ 		vop2_win_write(win, VOP2_WIN_CLUSTER_ENABLE, 1);
+ 	}
++
++	if (plane->type == DRM_PLANE_TYPE_CURSOR) {
++		/*
++		 * The cursor plane is usually committed together with (or right
++		 * after) a modeset, where the overlay routing may not have been
++		 * programmed with the cursor window. Re-run it after the window
++		 * itself has been programmed, so the cursor window gets a layer
++		 * and is actually scanned out.
++		 */
++		vop2->ops->setup_overlay(vp);
++	}
+ }
+ 
+ static const struct drm_plane_helper_funcs vop2_plane_helper_funcs = {
+@@ -1775,6 +1790,19 @@
+ 
+ 	vop2_post_config(crtc);
+ 
++	/*
++	 * The cursor plane is normally committed in the same atomic transaction
++	 * as the modeset, which means its overlay window is programmed while
++	 * this video port is still being brought up. Re-read the hardware
++	 * routing and program it once more now that the port is running,
++	 * otherwise the cursor window stays enabled but has no layer assigned.
++	 */
++	if (vop2->version <= VOP_VERSION_RK3588) {
++		vop2->old_layer_sel = vop2_readl(vop2, RK3568_OVL_LAYER_SEL);
++		vop2->old_port_sel = vop2_readl(vop2, RK3568_OVL_PORT_SEL);
++	}
++	vop2->ops->setup_overlay(vp);
++
+ 	vop2_cfg_done(vp);
+ 
+ 	vop2_vp_write(vp, RK3568_VP_DSP_CTRL, dsp_ctrl);
+@@ -2298,8 +2326,13 @@
+ 						   win->data->supported_rotations);
+ 	drm_plane_create_alpha_property(&win->base);
+ 	drm_plane_create_blend_mode_property(&win->base, blend_caps);
+-	drm_plane_create_zpos_property(&win->base, win->win_id, 0,
+-				       vop2->registered_num_wins - 1);
++	if (win->type == DRM_PLANE_TYPE_CURSOR)
++		drm_plane_create_zpos_property(&win->base,
++					       vop2->registered_num_wins - 1, 0,
++					       vop2->registered_num_wins - 1);
++	else
++		drm_plane_create_zpos_property(&win->base, win->win_id, 0,
++					       vop2->registered_num_wins - 1);
+ 
+ 	return 0;
+ }
+@@ -2329,16 +2362,31 @@
+ 	}
+ }
+ 
++static struct vop2_win *vop2_find_win_by_phys_id(struct vop2 *vop2, u32 phys_id)
++{
++	int i;
++
++	for (i = 0; i < vop2->registered_num_wins; i++)
++		if (vop2->win[i].data->phys_id == phys_id)
++			return &vop2->win[i];
++
++	return NULL;
++}
++
+ static int vop2_create_crtcs(struct vop2 *vop2)
+ {
+ 	const struct vop2_data *vop2_data = vop2->data;
+ 	struct drm_device *drm = vop2->drm;
+ 	struct device *dev = vop2->dev;
+ 	struct drm_plane *plane;
++	struct drm_plane *cursor;
+ 	struct device_node *port;
+ 	struct vop2_video_port *vp;
+ 	struct vop2_win *win;
+ 	u32 possible_crtcs;
++	u32 cursor_win_id[ROCKCHIP_MAX_CRTC];
++	int nr_cursor_wins = 0;
++	int ci;
+ 	int i, j, nvp, nvps = 0;
+ 	int ret;
+ 
+@@ -2374,6 +2422,20 @@
+ 		nvps++;
+ 	}
+ 
++	/*
++	 * Optionally dedicate one overlay window as the DRM cursor plane. The
++	 * VOP2 has no dedicated cursor window, but a small ARGB overlay window
++	 * works the same way and keeps pointer updates out of the composited
++	 * framebuffer, which otherwise forces a full-screen recomposite on
++	 * every pointer move.
++	 */
++	nr_cursor_wins = of_property_read_variable_u32_array(dev->of_node,
++							     "rockchip,cursor-wins",
++							     cursor_win_id, 1,
++							     ROCKCHIP_MAX_CRTC);
++	if (nr_cursor_wins < 0)
++		nr_cursor_wins = 0;
++
+ 	nvp = 0;
+ 	/* Register a primary plane for every crtc */
+ 	for (i = 0; i < vop2_data->nr_vps; i++) {
+@@ -2414,6 +2476,43 @@
+ 					     "no primary plane for vp %d\n", i);
+ 	}
+ 
++	/*
++	 * Give the first video ports that are actually used one cursor window
++	 * each. The windows are listed in VP order by rockchip,cursor-wins.
++	 */
++	ci = 0;
++	for (i = 0; i < vop2_data->nr_vps && ci < nr_cursor_wins; i++) {
++		vp = &vop2->vps[i];
++
++		if (!vp->crtc.port)
++			continue;
++
++		while (ci < nr_cursor_wins) {
++			win = vop2_find_win_by_phys_id(vop2, cursor_win_id[ci++]);
++			if (!win) {
++				drm_warn(vop2->drm, "invalid rockchip,cursor-wins entry\n");
++				continue;
++			}
++			if (win->base.type == DRM_PLANE_TYPE_PRIMARY) {
++				drm_warn(vop2->drm,
++					 "%s is a primary plane, not usable as cursor\n",
++					 win->data->name);
++				continue;
++			}
++			if (!(win->data->possible_vp_mask & BIT(vp->id))) {
++				drm_warn(vop2->drm, "%s cannot attach to vp%d\n",
++					 win->data->name, vp->id);
++				continue;
++			}
++
++			win->type = DRM_PLANE_TYPE_CURSOR;
++			vop2->cursor_wins[vp->id] = win;
++			drm_dbg(vop2->drm, "%s used as cursor plane for vp%d\n",
++				win->data->name, vp->id);
++			break;
++		}
++	}
++
+ 	/* Register all unused window as overlay plane */
+ 	for (i = 0; i < vop2->registered_num_wins; i++) {
+ 		win = &vop2->win[i];
+@@ -2422,6 +2521,9 @@
+ 		if (win->base.type == DRM_PLANE_TYPE_PRIMARY)
+ 			continue;
+ 
++		if (win->type == DRM_PLANE_TYPE_CURSOR)
++			continue;
++
+ 		if (vop2_is_mirror_win(win))
+ 			continue;
+ 
+@@ -2446,6 +2548,24 @@
+ 					     win->data->name);
+ 	}
+ 
++	nvp = 0;
++	for (i = 0; i < vop2_data->nr_vps; i++) {
++		vp = &vop2->vps[i];
++
++		if (!vp->crtc.port)
++			continue;
++
++		win = vop2->cursor_wins[vp->id];
++		if (win) {
++			ret = vop2_plane_init(vop2, win, BIT(nvp));
++			if (ret)
++				return dev_err_probe(drm->dev, ret,
++						     "failed to init cursor plane %s\n",
++						     win->data->name);
++		}
++		nvp++;
++	}
++
+ 	for (i = 0; i < vop2_data->nr_vps; i++) {
+ 		vp = &vop2->vps[i];
+ 
+@@ -2453,8 +2573,10 @@
+ 			continue;
+ 
+ 		plane = &vp->primary_plane->base;
++		cursor = vop2->cursor_wins[vp->id] ?
++			 &vop2->cursor_wins[vp->id]->base : NULL;
+ 
+-		ret = drm_crtc_init_with_planes(drm, &vp->crtc, plane, NULL,
++		ret = drm_crtc_init_with_planes(drm, &vp->crtc, plane, cursor,
+ 						&vop2_crtc_funcs,
+ 						"video_port%d", vp->id);
+ 		if (ret)
+@@ -2472,6 +2594,17 @@
+ 	}
+ 
+ 	/*
++	 * The VOP2 has no dedicated cursor window; the DRM cursor plane is an
++	 * overlay window. Tell userspace the cursor size it supports so that
++	 * Xorg/modesetting enables its hardware cursor path.
++	 */
++	drm->mode_config.cursor_width = 64;
++	drm->mode_config.cursor_height = 64;
++	dev_info(drm->dev, "ZT1 vop2: cursor plane %dx%d (wins %d,%d)\n",
++		 drm->mode_config.cursor_width, drm->mode_config.cursor_height,
++		 vop2->cursor_wins[0] ? 1 : 0, vop2->cursor_wins[1] ? 1 : 0);
++
++	/*
+ 	 * On the VOP2 it's very hard to change the number of layers on a VP
+ 	 * during runtime, so we distribute the layers equally over the used
+ 	 * VPs
+--- rockchip_drm_vop2.h	2026-03-14 00:23:30.000000000 +0800
++++ /home/zero/work/fnos-zerot1/kernel-modules/rockchipdrm/rockchip_drm_vop2.h	2026-12-01 23:51:35.618015146 +0800
+@@ -346,6 +346,13 @@
+ 	 */
+ 	struct mutex ovl_lock;
+ 
++	/*
++	 * Optional hardware cursor windows: the VOP2 has no dedicated cursor
++	 * window, so one small overlay window may be dedicated to each video
++	 * port as the DRM cursor plane (rockchip,cursor-wins in DT).
++	 */
++	struct vop2_win *cursor_wins[ROCKCHIP_MAX_CRTC];
++
+ 	/* must be put at the end of the struct */
+ 	struct vop2_win win[];
+ };
+--- rockchip_vop2_reg.c	2026-03-14 00:23:30.000000000 +0800
++++ /home/zero/work/fnos-zerot1/kernel-modules/rockchipdrm/rockchip_vop2_reg.c	2026-12-01 23:51:35.617428684 +0800
+@@ -2311,6 +2311,24 @@
+ 	}
+ 
+ 	vop2_writel(vop2, RK3568_OVL_LAYER_SEL, layer_sel);
++
++	/*
++	 * The layer selection registers are double buffered: the CPU writes the
++	 * pending bank and the (hardware) REG_DONE of the VP latches it. When an
++	 * atomic commit both enables the CRTC and programs the hw cursor plane,
++	 * vop2_crtc_atomic_begin() returns early (vp->enabled == false) so the
++	 * layer write above never gets latched; and since our software cache
++	 * (old_layer_sel) already records the cursor binding, later cursor-only
++	 * updates compare equal and would never latch either. Arm the REG_DONE
++	 * sel explicitly whenever the VP is running so the write really takes
++	 * effect on the next frame.
++	 */
++	if (vp->crtc.state && vp->crtc.state->enable) {
++		ovl_ctrl = vop2_readl(vop2, RK3568_OVL_CTRL);
++		ovl_ctrl |= FIELD_PREP(RK3568_OVL_CTRL__LAYERSEL_REGDONE_SEL, vp->id);
++		vop2_writel(vop2, RK3568_OVL_CTRL, ovl_ctrl);
++	}
++
+ 	mutex_unlock(&vop2->ovl_lock);
+ }
+ 
