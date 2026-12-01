@@ -437,6 +437,7 @@ fi
 
 # ---- 2. initrd.img + uInitrd（必须基于刚装好的补丁模块）----
 build_uintrd
+NEED_REBOOT=1  # 重编/重建了模块与 initrd，已加载的旧模块不会自动替换，必须重启才生效
 
 # ---- 3. 切换软链（保留旧内核，可 --rollback）----
 echo "$(basename "$CUR")" > "$STATE/previous"
@@ -449,7 +450,7 @@ say "内核已切换：Image -> vmlinuz-$NEW，uInitrd -> uInitrd-$NEW（旧: $(
 # ---- 4. 自动模式且允许时，自动重启一次让新内核生效 ----
 # fnOS Web 更新会先自动重启一次（此时 Image 仍指旧内核），本服务随后才切换软链，
 # 所以这里再重启一次，用户不用手动操作即可进入新内核。
-if [ "$(uname -r)" = "$NEW" ]; then
+if [ "$(uname -r)" = "$NEW" ] && [ "${NEED_REBOOT:-0}" != 1 ]; then
     say "当前运行内核已是 $NEW，无需重启"
 elif [ "$AUTOMODE" = 1 ] && [ "$REBOOT_AFTER_SYNC" = 1 ]; then
     say "按配置自动重启以启用新内核（REBOOT_AFTER_SYNC=1，30 秒后重启）"
