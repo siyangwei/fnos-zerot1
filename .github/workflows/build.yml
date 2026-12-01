@@ -156,6 +156,17 @@ jobs:
             echo ""
             echo "> **适用硬件：视美泰 AIOT-3588A V1.1**（本仓库适配板型）。官方另有 V1.3 板型，硬件有差异、未做适配与验证，请勿直接刷 V1.3。"
             echo ""
+            echo "## 本次更新（相对上一版本）"
+            PREV="$(git tag --sort=-version:refname | grep -v "^${GITHUB_REF_NAME}$" | head -1 || true)"
+            if [ -n "$PREV" ]; then
+              echo "自 $PREV 以来的变更："
+              echo '```'
+              git log --oneline "$PREV..HEAD" | head -30
+              echo '```'
+            else
+              echo "首个版本。"
+            fi
+            echo ""
             echo "## 目前功能"
             echo "- 启动：eMMC GPT + 上游 U-Boot v2026.10 + fnOS 内核；Web 更新可跟进（自动重编板级模块并切内核）"
             echo "- 显示：eDP 1920x1080@60.15Hz + HDMI1 自动 EDID"
